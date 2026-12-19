@@ -1,4 +1,4 @@
-﻿using Application.DTOs;
+using Application.DTOs;
 using Application.Interfaces;
 using AutoMapper;
 using Microsoft.AspNetCore.Http;
@@ -14,6 +14,7 @@ public class SpotifyPlaylistService(IHttpContextAccessor contextAccessor, IMappe
         var playlist = await SpotifyClient.Playlists.Create(new PlaylistCreateRequest(request.PlaylistName)
         {
             Public = request.IsPublic,
+            Description = string.Empty,
         }, cancellationToken);
 
         if (request.Tracks.Count != 0)
@@ -28,6 +29,7 @@ public class SpotifyPlaylistService(IHttpContextAccessor contextAccessor, IMappe
         {
             Id = playlist.Id!,
             Name = request.PlaylistName,
+            Description = playlist.Description ?? string.Empty,
             Tracks = request.Tracks
         };
 
