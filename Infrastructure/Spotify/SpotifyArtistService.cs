@@ -3,6 +3,7 @@ using Application.Interfaces;
 using AutoMapper;
 using Microsoft.AspNetCore.Http;
 using SpotifyAPI.Web;
+using System.Runtime.CompilerServices;
 
 namespace Infrastructure.Spotify;
 
@@ -16,6 +17,46 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
         return response.Artists?.Items is not null
             ? Mapper.ProjectTo<ArtistSimpleDto>(response.Artists.Items.AsQueryable())
             : Array.Empty<ArtistSimpleDto>();
+    }
+
+    public async IAsyncEnumerable<ArtistSimpleDto> SearchArtistsByGenres(
+        IEnumerable<string> genres, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var activeGenres = genres.Where(genre => !string.IsNullOrWhiteSpace(genre))
+            .Select(genre => genre.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Shuffle().ToList();
+        var seen = new HashSet<string>();
+
+        // Search in pages across genres so one style doesn't consume the entire fallback.
+        const int pageSize = 10;
+        const int maxPages = 10;
+        for (var page = 0; page < maxPages && activeGenres.Count > 0; page++)
+        {
+            foreach (var genre in activeGenres.ToList())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var response = await SpotifyClient.Search.Item(
+                    new SearchRequest(SearchRequest.Types.Artist, $"genre:\"{genre.Replace("\"", string.Empty)}\"")
+                    {
+                        Market = MarketUS,
+                        Limit = pageSize,
+                        Offset = page * pageSize
+                    }, cancellationToken);
+
+                var artists = response.Artists;
+                foreach (var artist in (artists?.Items ?? []).Shuffle())
+                {
+                    if (!string.IsNullOrWhiteSpace(artist.Id) && seen.Add(artist.Id))
+                    {
+                        yield return Mapper.Map<ArtistSimpleDto>(artist);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(artists?.Next))
+                {
+                    activeGenres.Remove(genre);
+                }
+            }
+        }
     }
 
     public async Task<IEnumerable<TrackSimpleDto>> GetArtistTracks(ArtistSimpleDto artist, CancellationToken cancellationToken)
@@ -45,7 +86,9 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
 
         var total = albums.Total.GetValueOrDefault();
         if (albums.Items is null || albums.Items.Count == 0 || total <= 0)
+        {
             return [];
+        }
 
         var offset = Random.Shared.Next(total);
         SimpleAlbum? album;
@@ -66,7 +109,9 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
         }
 
         if (album is null || string.IsNullOrEmpty(album.Id))
+        {
             return [];
+        }
 
         var tracks = new List<TrackSimpleDto>();
         var trackOffset = 0;
@@ -80,7 +125,9 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
             }, cancellationToken);
 
             if (page.Items is null || page.Items.Count == 0)
+            {
                 break;
+            }
 
             foreach (var track in page.Items.Where(track => track.Artists.Any(a => a.Id == artist.SpotifyId)))
             {
@@ -97,7 +144,9 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
             }
 
             if (string.IsNullOrEmpty(page.Next))
+            {
                 break;
+            }
 
             trackOffset += page.Items.Count;
         }

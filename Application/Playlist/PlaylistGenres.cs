@@ -4,8 +4,7 @@ public record PlaylistGenre(string Name, IReadOnlyList<string> Styles);
 
 public static class PlaylistGenres
 {
-    public static IReadOnlyList<PlaylistGenre> All { get; } = Array.AsReadOnly(new[]
-    {
+    public static IReadOnlyList<PlaylistGenre> All { get; } = Array.AsReadOnly([
         Genre("alternative", "alternative rock", "indie rock", "grunge", "shoegaze"),
         Genre("ambient", "dark ambient", "drone", "downtempo"),
         Genre("blues", "delta blues", "electric blues", "blues rock"),
@@ -26,7 +25,7 @@ public static class PlaylistGenres
             "alternative rock", "indie rock", "blues rock", "country rock", "pop rock", "punk rock"),
         Genre("soul", "classic soul", "northern soul", "psychedelic soul"),
         Genre("soundtrack", "film score", "video game soundtrack", "musical soundtrack")
-    });
+    ]);
 
     public static HashSet<string> Expand(IEnumerable<string> genres, IEnumerable<string> styles)
     {
@@ -34,19 +33,27 @@ public static class PlaylistGenres
         foreach (var name in genres)
         {
             if (string.IsNullOrWhiteSpace(name))
+            {
                 continue;
+            }
 
             var normalized = name.Trim();
             matches.Add(normalized);
             var genre = All.FirstOrDefault(item =>
                 string.Equals(item.Name, normalized, StringComparison.OrdinalIgnoreCase));
             if (genre is not null)
+            {
                 matches.UnionWith(genre.Styles);
+            }
         }
 
         foreach (var style in styles)
+        {
             if (!string.IsNullOrWhiteSpace(style))
+            {
                 matches.Add(style.Trim());
+            }
+        }
 
         return matches;
     }

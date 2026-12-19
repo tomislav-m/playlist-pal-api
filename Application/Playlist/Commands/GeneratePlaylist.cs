@@ -27,67 +27,161 @@ public class GeneratePlaylist
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Size);
             if (request.Filter is not null && !Enum.IsDefined(request.Filter.Popularity))
+            {
                 throw new ArgumentOutOfRangeException(nameof(request.Filter.Popularity));
-            var tracks = await GetTracks(request.Filter, request.Size, cancellationToken);
+            }
 
-            return await spotifyPlaylistService.CreatePlaylist(new CreatePlaylistRequestDto
+            if (request.Filter is not null && !Enum.IsDefined(request.Filter.DiscoveryMode))
+            {
+                throw new ArgumentOutOfRangeException(nameof(request.Filter.DiscoveryMode));
+            }
+
+            var (tracks, includesDiscoveredArtists) = await GetTracks(request.Filter, request.Size, cancellationToken);
+
+            var playlist = await spotifyPlaylistService.CreatePlaylist(new CreatePlaylistRequestDto
             {
                 PlaylistName = request.PlaylistName,
                 IsPublic = !request.IsPrivate,
                 Tracks = [.. tracks]
             }, cancellationToken);
+
+            return playlist with { IncludesDiscoveredArtists = includesDiscoveredArtists };
         }
 
-        private async Task<IEnumerable<TrackSimpleDto>> GetTracks(
+        private async Task<(List<TrackSimpleDto> Tracks, bool IncludesDiscoveredArtists)> GetTracks(
             GeneratePlaylistFilter? filter, int playlistSize, CancellationToken cancellationToken)
         {
             var artists = (await spotifyUserService.GetUserArtistsHistory(filter?.TimeRange, 50, cancellationToken))
                 .Shuffle().ToList();
+            var consideredArtistIds = artists.Select(artist => artist.SpotifyId).ToHashSet();
             var selectedGenres = PlaylistGenres.Expand(filter?.Genres ?? [], filter?.Styles ?? []);
+            var discoveryGenres = selectedGenres.Count > 0
+                ? selectedGenres
+                : artists.SelectMany(artist => artist.Genres)
+                    .Where(genre => !string.IsNullOrWhiteSpace(genre))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Shuffle().Take(5)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (discoveryGenres.Count == 0)
+            {
+                discoveryGenres = PlaylistGenres.All.Select(genre => genre.Name)
+                    .Shuffle().Take(5).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+
+            var mode = filter?.DiscoveryMode ?? PlaylistDiscoveryMode.Familiar;
             if (selectedGenres.Count > 0)
-                artists = artists.Where(artist => artist.Genres.Any(genre =>
-                    !string.IsNullOrWhiteSpace(genre) && selectedGenres.Contains(genre.Trim()))).ToList();
+            {
+                artists =
+                [
+                    .. artists.Where(artist => artist.Genres.Any(genre =>
+                        !string.IsNullOrWhiteSpace(genre) && selectedGenres.Contains(genre.Trim())))
+                ];
+            }
+
             var candidates = new List<TrackSimpleDto>();
             var seenIds = new HashSet<string>();
+            var discoveredTrackIds = new HashSet<string>();
             var seenSongs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var artistCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var balancedCapacity = 0;
-
-            for (var index = 0; index < artists.Count; index++)
+            var artistIndex = 0;
+            async Task AddArtistTracks(ArtistSimpleDto artist, bool discovered = false)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var artist = artists[index];
                 var useAlbum = filter?.Popularity switch
                 {
                     PlaylistPopularity.Obscure => true,
-                    PlaylistPopularity.Balanced => index % 2 == 1,
+                    PlaylistPopularity.Balanced => artistIndex % 2 == 1,
                     _ => false
                 };
+                artistIndex++;
                 var tracks = useAlbum
                     ? await spotifyArtistService.GetRandomAlbumTracks(artist, cancellationToken)
                     : await spotifyArtistService.GetArtistTracks(artist, cancellationToken);
                 foreach (var track in tracks.Shuffle())
                 {
                     if (string.IsNullOrWhiteSpace(track.Id) || !seenIds.Add(track.Id))
+                    {
                         continue;
+                    }
 
                     var songKey = Normalize(track.ArtistName) + "\0" + NormalizeTitle(track.Title);
                     if (!seenSongs.Add(songKey))
+                    {
                         continue;
+                    }
 
                     candidates.Add(track);
-                    var artistKey = Normalize(track.ArtistName);
-                    var count = artistCounts.GetValueOrDefault(artistKey);
-                    artistCounts[artistKey] = count + 1;
-                    if (count < 2)
-                        balancedCapacity++;
+                    if (discovered)
+                    {
+                        discoveredTrackIds.Add(track.Id);
+                    }
                 }
-
-                if (balancedCapacity >= playlistSize)
-                    break;
             }
 
-            return SelectBalanced(candidates, playlistSize);
+            int Capacity(bool discovered) => candidates
+                .Where(track => discoveredTrackIds.Contains(track.Id) == discovered)
+                .GroupBy(track => Normalize(track.ArtistName), StringComparer.OrdinalIgnoreCase)
+                .Sum(group => Math.Min(2, group.Count()));
+
+            var familiarTarget = mode switch
+            {
+                PlaylistDiscoveryMode.Mixed => playlistSize / 2,
+                PlaylistDiscoveryMode.Discovery => 0,
+                _ => playlistSize
+            };
+            var familiarIndex = 0;
+            while (familiarIndex < artists.Count && Capacity(false) < familiarTarget)
+            {
+                await AddArtistTracks(artists[familiarIndex++]);
+            }
+
+            var shouldDiscover = mode != PlaylistDiscoveryMode.Familiar ||
+                (selectedGenres.Count > 0 && candidates.Count < playlistSize);
+            if (shouldDiscover)
+            {
+                var discoveryTarget = mode == PlaylistDiscoveryMode.Discovery
+                    ? playlistSize
+                    : playlistSize - Math.Min(familiarTarget, Capacity(false));
+                await foreach (var artist in spotifyArtistService.SearchArtistsByGenres(discoveryGenres, cancellationToken))
+                {
+                    if (!consideredArtistIds.Add(artist.SpotifyId))
+                    {
+                        continue;
+                    }
+
+                    await AddArtistTracks(artist, discovered: true);
+                    if (Capacity(true) >= discoveryTarget)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            List<TrackSimpleDto> selected;
+            if (mode == PlaylistDiscoveryMode.Mixed)
+            {
+                // Fill any discovery shortfall from the remaining familiar artists.
+                while (familiarIndex < artists.Count && Capacity(false) + Capacity(true) < playlistSize)
+                {
+                    await AddArtistTracks(artists[familiarIndex++]);
+                }
+
+                var familiar = candidates.Where(track => !discoveredTrackIds.Contains(track.Id)).ToList();
+                var discovered = candidates.Where(track => discoveredTrackIds.Contains(track.Id)).ToList();
+                selected = SelectBalanced(familiar, familiarTarget);
+                selected.AddRange(SelectBalanced(discovered, playlistSize - selected.Count));
+                var selectedIds = selected.Select(track => track.Id).ToHashSet();
+                if (selected.Count < playlistSize)
+                {
+                    selected.AddRange(SelectBalanced(candidates.Where(track => !selectedIds.Contains(track.Id)).ToList(),
+                        playlistSize - selected.Count));
+                }
+
+                selected = SelectBalanced(selected, playlistSize);
+            }
+            else
+            {
+                selected = SelectBalanced(candidates, playlistSize);
+            }
+            return (selected, selected.Any(track => discoveredTrackIds.Contains(track.Id)));
         }
 
         private static string Normalize(string value) =>
@@ -110,12 +204,17 @@ public class GeneratePlaylist
             {
                 var order = groups.Where(group => group.Count > 0).Shuffle().ToList();
                 if (order.Count > 1 && order[0] == lastGroup)
+                {
                     (order[0], order[1]) = (order[1], order[0]);
+                }
 
                 foreach (var group in order)
                 {
                     if (selected.Count >= size)
+                    {
                         break;
+                    }
+
                     selected.Add(group.Dequeue());
                     lastGroup = group;
                 }
