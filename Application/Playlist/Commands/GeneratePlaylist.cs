@@ -10,9 +10,11 @@ public class GeneratePlaylist
 {
     public record Command : IRequest<PlaylistDto>
     {
+        public const int MaxSize = 100;
+
         public required string PlaylistName { get; init; }
         public bool IsPrivate { get; init; }
-        [Range(1, int.MaxValue)]
+        [Range(1, MaxSize)]
         public int Size { get; init; } = 20;
         public required GeneratePlaylistFilter Filter { get; init; }
     }
@@ -26,6 +28,7 @@ public class GeneratePlaylist
         public async Task<PlaylistDto> Handle(Command request, CancellationToken cancellationToken)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Size);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(request.Size, Command.MaxSize);
             if (request.Filter is not null && !Enum.IsDefined(request.Filter.Popularity))
             {
                 throw new ArgumentOutOfRangeException(nameof(request.Filter.Popularity));
