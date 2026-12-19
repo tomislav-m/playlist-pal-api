@@ -9,6 +9,7 @@ public class MappingProfile : Profile
     public MappingProfile()
     {
         CreateMap<FullArtist, ArtistSimpleDto>()
+            .ForMember(d => d.Genres, o => o.MapFrom(s => s.Genres ?? new List<string>()))
             .ForMember(d => d.SpotifyId, o => o.MapFrom(s => s.Id))
             .ForMember(d => d.ImageUrl, o => o.MapFrom(s => s.Images != null && s.Images.Count > 0
                 ? s.Images.MinBy(x => x.Height)!.Url : string.Empty));
@@ -26,6 +27,7 @@ public class MappingProfile : Profile
             .ForMember(d => d.AlbumId, o => o.MapFrom(s => s.Album.Id));
 
         CreateMap<SimpleArtist, ArtistSimpleDto>()
+            .ForMember(d => d.Genres, o => o.Ignore())
             .ForMember(d => d.SpotifyId, o => o.MapFrom(s => s.Id))
             .ForMember(d => d.ImageUrl, o => o.MapFrom(_ => string.Empty));
 

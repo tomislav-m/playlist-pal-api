@@ -43,6 +43,10 @@ public class GeneratePlaylist
         {
             var artists = (await spotifyUserService.GetUserArtistsHistory(filter?.TimeRange, 50, cancellationToken))
                 .Shuffle().ToList();
+            var selectedGenres = PlaylistGenres.Expand(filter?.Genres ?? [], filter?.Styles ?? []);
+            if (selectedGenres.Count > 0)
+                artists = artists.Where(artist => artist.Genres.Any(genre =>
+                    !string.IsNullOrWhiteSpace(genre) && selectedGenres.Contains(genre.Trim()))).ToList();
             var candidates = new List<TrackSimpleDto>();
             var seenIds = new HashSet<string>();
             var seenSongs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
