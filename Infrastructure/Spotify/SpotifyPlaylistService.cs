@@ -11,8 +11,7 @@ public class SpotifyPlaylistService(IHttpContextAccessor contextAccessor, IMappe
 {
     public async Task<PlaylistDto> CreatePlaylist(CreatePlaylistRequestDto request, CancellationToken cancellationToken)
     {
-        var user = await GetCurrentUser(cancellationToken);
-        var playlist = await SpotifyClient.Playlists.Create(user.Id, new PlaylistCreateRequest(request.PlaylistName)
+        var playlist = await SpotifyClient.Playlists.Create(new PlaylistCreateRequest(request.PlaylistName)
         {
             Public = request.IsPublic,
         }, cancellationToken);
@@ -37,6 +36,6 @@ public class SpotifyPlaylistService(IHttpContextAccessor contextAccessor, IMappe
 
     public Task AddToPlaylist(string playlistId, IEnumerable<string> trackUris, CancellationToken cancellationToken)
     {
-        return SpotifyClient.Playlists.AddItems(playlistId, new PlaylistAddItemsRequest(trackUris.ToList()), cancellationToken);
+        return SpotifyClient.Playlists.AddPlaylistItems(playlistId, new PlaylistAddItemsRequest(trackUris.ToList()), cancellationToken);
     }
 }

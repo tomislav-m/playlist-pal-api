@@ -17,73 +17,46 @@ public class GeneratePlaylist
     public class Handler(
         ISpotifyPlaylistService spotifyPlaylistService,
         ISpotifyUserService spotifyUserService,
-        ISpotifyTrackService spotifyTrackService,
         ISpotifyArtistService spotifyArtistService)
         : IRequestHandler<Command, PlaylistDto>
     {
         public async Task<PlaylistDto> Handle(Command request, CancellationToken cancellationToken)
         {
             var tracks = await GetTracks(request.Filter, request.Size, cancellationToken);
-            
-            var playlist = await spotifyPlaylistService.CreatePlaylist(new CreatePlaylistRequestDto
+
+            return await spotifyPlaylistService.CreatePlaylist(new CreatePlaylistRequestDto
             {
                 PlaylistName = request.PlaylistName,
                 IsPublic = !request.IsPrivate,
                 Tracks = tracks.ToList()
             }, cancellationToken);
-
-            return playlist;
         }
 
-        private async Task<IEnumerable<TrackSimpleDto>> GetTracks(GeneratePlaylistFilter? filter, int playlistSize, CancellationToken cancellationToken)
+        private async Task<IEnumerable<TrackSimpleDto>> GetTracks(
+            GeneratePlaylistFilter? filter, int playlistSize, CancellationToken cancellationToken)
         {
-            var playlistTracks = new HashSet<TrackSimpleDto>();
-                
-            var history = (await spotifyUserService.GetUserArtistsHistory(filter?.TimeRange, 50, cancellationToken)).ToList();
-            
-            var ids = history.Select(x => x.SpotifyId).Shuffle().ToList();
+            if (playlistSize <= 0)
+                return [];
 
-            var random = new Random();
+            var artists = (await spotifyUserService.GetUserArtistsHistory(filter?.TimeRange, 50, cancellationToken))
+                .Shuffle().ToList();
+            var candidates = new List<TrackSimpleDto>();
+            var seen = new HashSet<string>();
 
-            var artistTopTracks = new Dictionary<string, List<TrackSimpleDto>>();
-            
-            while (playlistTracks.Count < playlistSize)
+            foreach (var artist in artists)
             {
-                var id = ids[random.Next(ids.Count - 1)];
-
-                if (!artistTopTracks.TryGetValue(id, out var tracks))
+                cancellationToken.ThrowIfCancellationRequested();
+                var tracks = await spotifyArtistService.GetArtistTracks(artist.SpotifyId, cancellationToken);
+                foreach (var track in tracks.Shuffle())
                 {
-                    tracks = (await spotifyArtistService
-                            .GetArtistTopTracks(id, cancellationToken))
-                        .ToList();
-                    artistTopTracks[id] = tracks;
-                }
-
-                playlistTracks.Add(tracks[random.Next(tracks.Count - 1)]);
-            }
-
-            return playlistTracks.Shuffle().Take(playlistSize);
-        }
-
-        // deprecated endpoint
-        private async Task GetRecommendedTracks(HashSet<TrackSimpleDto> playlistTracks, int playlistSize, CancellationToken cancellationToken)
-        {
-            var allTrackIds = playlistTracks.Select(x => x.Id).Shuffle().ToList();
-            
-            while (playlistTracks.Count < playlistSize)
-            {
-                foreach (var tracksIds in allTrackIds.Chunk(5))
-                {
-                    var recommendedTracks = await spotifyTrackService.GetRecommendations(tracksIds, limit: 100, cancellationToken: cancellationToken);
-            
-                    playlistTracks.UnionWith(recommendedTracks);
-
-                    if (playlistTracks.Count >= playlistSize)
-                    {
-                        break;
-                    }
+                    if (seen.Add(track.Id))
+                        candidates.Add(track);
+                    if (candidates.Count >= playlistSize)
+                        return candidates.Shuffle().ToList();
                 }
             }
+
+            return candidates.Shuffle().ToList();
         }
     }
 }

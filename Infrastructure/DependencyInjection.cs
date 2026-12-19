@@ -17,7 +17,6 @@ public static class DependencyInjection
         services.AddScoped<ISpotifyUserService, SpotifyUserService>();
         services.AddScoped<ISpotifyPlaylistService, SpotifyPlaylistService>();
         services.AddScoped<ISpotifyArtistService, SpotifyArtistService>();
-        services.AddScoped<ISpotifyTrackService, SpotifyTrackService>();
         
         return services;
     }
