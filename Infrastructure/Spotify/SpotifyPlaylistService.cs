@@ -38,6 +38,6 @@ public class SpotifyPlaylistService(IHttpContextAccessor contextAccessor, IMappe
 
     public Task AddToPlaylist(string playlistId, IEnumerable<string> trackUris, CancellationToken cancellationToken)
     {
-        return SpotifyClient.Playlists.AddPlaylistItems(playlistId, new PlaylistAddItemsRequest(trackUris.ToList()), cancellationToken);
+        return SpotifyClient.Playlists.AddPlaylistItems(playlistId, new PlaylistAddItemsRequest([.. trackUris]), cancellationToken);
     }
 }
