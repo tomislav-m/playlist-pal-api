@@ -13,7 +13,7 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
     public async Task<IEnumerable<ArtistSimpleDto>> GetArtistsByName(string name, CancellationToken cancellationToken)
     {
         var response = await SpotifyClient.Search.Item(
-            new SearchRequest(SearchRequest.Types.Artist, name) { Market = MarketUS, Limit = 10 }, cancellationToken);
+            new SearchRequest(SearchRequest.Types.Artist, name) { Limit = 10 }, cancellationToken);
         return response.Artists?.Items is not null
             ? Mapper.ProjectTo<ArtistSimpleDto>(response.Artists.Items.AsQueryable())
             : Array.Empty<ArtistSimpleDto>();
@@ -25,35 +25,62 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
         var activeGenres = genres.Where(genre => !string.IsNullOrWhiteSpace(genre))
             .Select(genre => genre.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Shuffle().ToList();
         var seen = new HashSet<string>();
-
-        // Search in pages across genres so one style doesn't consume the entire fallback.
+        var pages = new Dictionary<string, (Queue<int> Offsets, List<FullArtist> FirstPage)>();
         const int pageSize = 10;
-        const int maxPages = 10;
-        for (var page = 0; page < maxPages && activeGenres.Count > 0; page++)
+        const int searchWindow = 1000;
+
+        async Task<Paging<FullArtist, SearchResponse>?> SearchPage(string genre, int offset)
         {
-            foreach (var genre in activeGenres.ToList())
+            // Pre-encode the filter before the SDK encodes the request.
+            var searchGenre = Uri.EscapeDataString($"genre:{genre.Trim()}");
+            var response = await SpotifyClient.Search.Item(
+                new SearchRequest(SearchRequest.Types.Artist, searchGenre)
+                {
+                    Limit = pageSize,
+                    Offset = offset,
+                    Market = "US"
+                }, cancellationToken);
+            return response.Artists;
+        }
+
+        // Sample pages without replacement across the searchable window.
+        while (activeGenres.Count > 0)
+        {
+            foreach (var genre in activeGenres.Shuffle().ToList())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var response = await SpotifyClient.Search.Item(
-                    new SearchRequest(SearchRequest.Types.Artist, $"genre:\"{genre.Replace("\"", string.Empty)}\"")
-                    {
-                        Market = MarketUS,
-                        Limit = pageSize,
-                        Offset = page * pageSize
-                    }, cancellationToken);
+                if (!pages.TryGetValue(genre, out var state))
+                {
+                    var first = await SearchPage(genre, 0);
+                    var firstItems = first?.Items ?? [];
+                    var total = Math.Min(first?.Total ?? firstItems.Count, searchWindow);
+                    var offsets = Enumerable.Range(0, (total + pageSize - 1) / pageSize)
+                        .Select(page => page * pageSize).Shuffle();
+                    state = (new Queue<int>(offsets), firstItems);
+                    pages.Add(genre, state);
+                }
 
-                var artists = response.Artists;
-                foreach (var artist in (artists?.Items ?? []).Shuffle())
+                if (state.Offsets.Count == 0)
+                {
+                    activeGenres.Remove(genre);
+                    continue;
+                }
+
+                var offset = state.Offsets.Dequeue();
+                var items = offset == 0
+                    ? state.FirstPage
+                    : (await SearchPage(genre, offset))?.Items ?? [];
+                if (state.Offsets.Count == 0)
+                {
+                    activeGenres.Remove(genre);
+                }
+
+                foreach (var artist in items.Shuffle())
                 {
                     if (!string.IsNullOrWhiteSpace(artist.Id) && seen.Add(artist.Id))
                     {
                         yield return Mapper.Map<ArtistSimpleDto>(artist);
                     }
-                }
-
-                if (string.IsNullOrEmpty(artists?.Next))
-                {
-                    activeGenres.Remove(genre);
                 }
             }
         }
@@ -64,7 +91,6 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
         var response = await SpotifyClient.Search.Item(
             new SearchRequest(SearchRequest.Types.Track, "artist:" + (char)34 + artist.Name + (char)34)
             {
-                Market = MarketUS,
                 Limit = 10
             }, cancellationToken);
 
@@ -80,7 +106,6 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
         var albums = await SpotifyClient.Artists.GetAlbums(artist.SpotifyId, new ArtistsAlbumsRequest
         {
             IncludeGroupsParam = ArtistsAlbumsRequest.IncludeGroups.Album,
-            Market = MarketUS,
             Limit = 10
         }, cancellationToken);
 
@@ -101,7 +126,6 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
             var page = await SpotifyClient.Artists.GetAlbums(artist.SpotifyId, new ArtistsAlbumsRequest
             {
                 IncludeGroupsParam = ArtistsAlbumsRequest.IncludeGroups.Album,
-                Market = MarketUS,
                 Limit = 1,
                 Offset = offset
             }, cancellationToken);
@@ -119,7 +143,6 @@ public class SpotifyArtistService(IHttpContextAccessor contextAccessor, IMapper 
         {
             var page = await SpotifyClient.Albums.GetTracks(album.Id, new AlbumTracksRequest
             {
-                Market = MarketUS,
                 Limit = 50,
                 Offset = trackOffset
             }, cancellationToken);
