@@ -100,6 +100,13 @@ public class GeneratePlaylist
                     : await spotifyArtistService.GetArtistTracks(artist, cancellationToken);
                 foreach (var track in tracks.Shuffle())
                 {
+                    // Spotify does not provide a reliable live-recording flag.
+                    if ((filter?.ExcludeLiveTracks ?? true) &&
+                        (IsLiveTitle(track.Title) || IsLiveTitle(track.AlbumTitle)))
+                    {
+                        continue;
+                    }
+
                     if (string.IsNullOrWhiteSpace(track.Id) || !seenIds.Add(track.Id))
                     {
                         continue;
@@ -189,6 +196,12 @@ public class GeneratePlaylist
 
         private static string Normalize(string value) =>
             Regex.Replace(value.Trim(), @"\s+", " ");
+
+        private static bool IsLiveTitle(string? title) =>
+            !string.IsNullOrWhiteSpace(title) &&
+            Regex.IsMatch(title,
+                @"\blive\s+(?:at|in|from|on)\b|\(\s*live\s*\)|\[\s*live\s*\]|\s[-–—]\s*live(?:\s+version|\s+recording)?\s*$|\(\s*live\s+(?:version|recording)\s*\)|\[\s*live\s+(?:version|recording)\s*\]",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private static string NormalizeTitle(string title) =>
             Normalize(Regex.Replace(title,
