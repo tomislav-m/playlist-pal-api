@@ -75,8 +75,7 @@ public class GeneratePlaylist
             {
                 artists =
                 [
-                    .. artists.Where(artist => artist.Genres.Any(genre =>
-                        !string.IsNullOrWhiteSpace(genre) && selectedGenres.Contains(genre.Trim())))
+                    .. artists.Where(artist => MatchesGenres(artist, selectedGenres))
                 ];
             }
 
@@ -152,7 +151,7 @@ public class GeneratePlaylist
                     : playlistSize - Math.Min(familiarTarget, Capacity(false));
                 await foreach (var artist in spotifyArtistService.SearchArtistsByGenres(discoveryGenres, cancellationToken))
                 {
-                    if (!consideredArtistIds.Add(artist.SpotifyId))
+                    if (!MatchesGenres(artist, discoveryGenres) || !consideredArtistIds.Add(artist.SpotifyId))
                     {
                         continue;
                     }
@@ -193,6 +192,9 @@ public class GeneratePlaylist
             }
             return (selected, selected.Any(track => discoveredTrackIds.Contains(track.Id)));
         }
+
+        private static bool MatchesGenres(ArtistSimpleDto artist, HashSet<string> genres) =>
+            artist.Genres.Any(genre => !string.IsNullOrWhiteSpace(genre) && genres.Contains(genre.Trim()));
 
         private static string Normalize(string value) =>
             Regex.Replace(value.Trim(), @"\s+", " ");
