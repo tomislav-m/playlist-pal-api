@@ -1,9 +1,22 @@
-﻿.idea
-*/obj
-*/bin
+.idea
+obj/
+bin/
 .vs
-data
+data/
+!/API/data/
+/API/data/genres.json
 log
 secrets
 .DS_Store
 *.DotSettings.user
+
+# MusicBrainz dumps and generated databases
+*.tar.xz
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+*.tmp
+!Tools/MusicBrainzImporter.Tests/Fixtures/artist.tar.xz

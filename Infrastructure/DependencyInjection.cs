@@ -1,4 +1,6 @@
 using Application.Interfaces;
+using Application.Genres;
+using Infrastructure.Genres;
 using Infrastructure.Spotify;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +15,11 @@ public static class DependencyInjection
         services.AddHttpContextAccessor();
 
         services.Configure<SpotifyOptions>(configuration.GetSection("Spotify"));
+        services.AddSingleton<IGenreDiscoveryRepository>(_ =>
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "data", "genres");
+            return new JsonGenreDiscoveryRepository(path);
+        });
         
         services.AddScoped<ISpotifyUserService, SpotifyUserService>();
         services.AddScoped<ISpotifyPlaylistService, SpotifyPlaylistService>();

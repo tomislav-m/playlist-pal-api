@@ -1,4 +1,5 @@
 using Application.DTOs;
+using Application.Genres;
 using Application.Interfaces;
 using MediatR;
 using System.ComponentModel.DataAnnotations;
@@ -22,7 +23,8 @@ public class GeneratePlaylist
     public class Handler(
         ISpotifyPlaylistService spotifyPlaylistService,
         ISpotifyUserService spotifyUserService,
-        ISpotifyArtistService spotifyArtistService)
+        ISpotifyArtistService spotifyArtistService,
+        IGenreDiscoveryRepository genreDiscoveryRepository)
         : IRequestHandler<Command, PlaylistDto>
     {
         public async Task<PlaylistDto> Handle(Command request, CancellationToken cancellationToken)
@@ -149,9 +151,13 @@ public class GeneratePlaylist
                 var discoveryTarget = mode == PlaylistDiscoveryMode.Discovery
                     ? playlistSize
                     : playlistSize - Math.Min(familiarTarget, Capacity(false));
-                await foreach (var artist in spotifyArtistService.SearchArtistsByGenres(discoveryGenres, cancellationToken))
+                var artistIds = await genreDiscoveryRepository.GetRandomArtistIdsAsync(
+                    discoveryGenres, GenreMatch.Any, Math.Max(100, playlistSize * 10), cancellationToken);
+                var newArtistIds = artistIds.Where(id => !consideredArtistIds.Contains(id));
+                await foreach (var artist in spotifyArtistService.GetArtistsByIds(newArtistIds, cancellationToken))
                 {
-                    if (!MatchesGenres(artist, discoveryGenres) || !consideredArtistIds.Add(artist.SpotifyId))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!consideredArtistIds.Add(artist.SpotifyId))
                     {
                         continue;
                     }

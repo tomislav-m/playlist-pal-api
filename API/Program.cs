@@ -1,4 +1,5 @@
 using Application;
+using Application.Genres;
 using Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -29,6 +30,7 @@ services.AddApplication()
     .AddInfrastructure(builder.Configuration);
 
 var app = builder.Build();
+_ = app.Services.GetRequiredService<IGenreDiscoveryRepository>();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
