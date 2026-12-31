@@ -5,6 +5,13 @@ namespace Infrastructure.Genres;
 
 public sealed class JsonGenreDiscoveryRepository : IGenreDiscoveryRepository
 {
+    // SB19 has unusually high community vote counts. Limit its discovery weight
+    // while leaving the source data intact.
+    private static readonly IReadOnlyDictionary<string, int> VoteCaps = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        ["3g7vYcdDXnqnDKYFwqXBJP"] = 40
+    };
+
     private readonly string directory;
     private readonly Dictionary<string, string> filesByGenre;
 
@@ -20,13 +27,9 @@ public sealed class JsonGenreDiscoveryRepository : IGenreDiscoveryRepository
             if (string.IsNullOrWhiteSpace(genre) || string.IsNullOrWhiteSpace(file)
                 || file.Contains('/') || file.Contains('\\') || file != Path.GetFileName(file)
                 || !file.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-            {
                 throw new InvalidDataException("Each genre must have a name and a JSON filename.");
-            }
             if (!filesByGenre.TryAdd(genre.Trim(), file))
-            {
                 throw new InvalidDataException($"Duplicate genre in index: {genre}");
-            }
         }
     }
 
@@ -36,17 +39,13 @@ public sealed class JsonGenreDiscoveryRepository : IGenreDiscoveryRepository
     public IReadOnlyList<string> GetRandomArtistIds(IReadOnlyCollection<string> genres, GenreMatch match, int limit)
     {
         var files = ResolveFiles(genres, match, limit);
-        HashSet<string>? candidates = null;
+        Dictionary<string, int>? candidates = null;
         foreach (var file in files)
         {
             using var stream = File.OpenRead(Path.Combine(directory, file));
-            var artists = JsonSerializer.Deserialize<string[]>(stream)
-                ?? throw new InvalidDataException($"Invalid genre file: {file}");
-            candidates = Combine(candidates, artists, match);
-            if (match == GenreMatch.All && candidates.Count == 0)
-            {
-                return [];
-            }
+            using var document = JsonDocument.Parse(stream);
+            candidates = Combine(candidates, ReadArtists(document.RootElement, file), match);
+            if (match == GenreMatch.All && candidates.Count == 0) return [];
         }
         return Sample(candidates, limit);
     }
@@ -56,19 +55,16 @@ public sealed class JsonGenreDiscoveryRepository : IGenreDiscoveryRepository
     {
         cancellationToken.ThrowIfCancellationRequested();
         var files = ResolveFiles(genres, match, limit);
-        HashSet<string>? candidates = null;
+        Dictionary<string, int>? candidates = null;
         foreach (var file in files)
         {
             await using var stream = new FileStream(Path.Combine(directory, file), FileMode.Open,
                 FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            var artists = await JsonSerializer.DeserializeAsync<string[]>(stream, cancellationToken: cancellationToken)
-                ?? throw new InvalidDataException($"Invalid genre file: {file}");
-            candidates = Combine(candidates, artists, match);
-            if (match == GenreMatch.All && candidates.Count == 0)
-            {
-                return [];
-            }
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            candidates = Combine(candidates, ReadArtists(document.RootElement, file), match);
+            if (match == GenreMatch.All && candidates.Count == 0) return [];
         }
+        cancellationToken.ThrowIfCancellationRequested();
         return Sample(candidates, limit);
     }
 
@@ -76,73 +72,67 @@ public sealed class JsonGenreDiscoveryRepository : IGenreDiscoveryRepository
     {
         ArgumentNullException.ThrowIfNull(genres);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        if (!Enum.IsDefined(match))
-        {
-            throw new ArgumentOutOfRangeException(nameof(match));
-        }
-
+        if (!Enum.IsDefined(match)) throw new ArgumentOutOfRangeException(nameof(match));
         var files = new List<string>();
         foreach (var name in genres.Where(name => !string.IsNullOrWhiteSpace(name))
                      .Select(name => name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (filesByGenre.TryGetValue(name, out var file))
-            {
-                files.Add(file);
-            }
-            else if (match == GenreMatch.All)
-            {
-                return [];
-            }
+            if (filesByGenre.TryGetValue(name, out var file)) files.Add(file);
+            else if (match == GenreMatch.All) return [];
         }
         return files;
     }
 
-    private static HashSet<string> Combine(HashSet<string>? candidates, string[] artists, GenreMatch match)
+    private static Dictionary<string, int> ReadArtists(JsonElement root, string file)
     {
-        var valid = artists.Where(id => !string.IsNullOrWhiteSpace(id));
-        if (candidates is null)
+        if (root.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException($"Invalid genre file: {file}");
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var item in root.EnumerateArray())
         {
-            return new HashSet<string>(valid, StringComparer.Ordinal);
+            string? id;
+            var votes = 0;
+            if (item.ValueKind == JsonValueKind.String) id = item.GetString();
+            else if (item.ValueKind == JsonValueKind.Object)
+            {
+                id = item.TryGetProperty("id", out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString() : null;
+                if (item.TryGetProperty("votes", out var count) && count.ValueKind == JsonValueKind.Number
+                    && count.TryGetInt32(out var number)) votes = Math.Max(0, number);
+            }
+            else throw new InvalidDataException($"Invalid artist entry in {file}");
+            if (!string.IsNullOrWhiteSpace(id))
+                result[id] = Math.Max(result.GetValueOrDefault(id), votes);
         }
+        return result;
+    }
+
+    private static Dictionary<string, int> Combine(Dictionary<string, int>? candidates,
+        Dictionary<string, int> artists, GenreMatch match)
+    {
+        if (candidates is null) return artists;
         if (match == GenreMatch.Any)
         {
-            candidates.UnionWith(valid);
+            foreach (var (id, votes) in artists)
+                candidates[id] = Math.Max(candidates.GetValueOrDefault(id), votes);
         }
         else
         {
-            candidates.IntersectWith(valid);
+            foreach (var id in candidates.Keys.ToArray())
+            {
+                if (!artists.TryGetValue(id, out var votes)) candidates.Remove(id);
+                else candidates[id] = Math.Max(candidates[id], votes);
+            }
         }
         return candidates;
     }
 
-    private static IReadOnlyList<string> Sample(HashSet<string>? candidates, int limit)
+    private static IReadOnlyList<string> Sample(Dictionary<string, int>? candidates, int limit)
     {
-        if (candidates is null || candidates.Count == 0)
-        {
-            return [];
-        }
-        if (limit < candidates.Count / 2)
-        {
-            var positions = new HashSet<int>();
-            while (positions.Count < limit)
-            {
-                positions.Add(Random.Shared.Next(candidates.Count));
-            }
-            var selected = new List<string>(limit);
-            var index = 0;
-            foreach (var artist in candidates)
-            {
-                if (positions.Contains(index++))
-                {
-                    selected.Add(artist);
-                }
-            }
-            var sample = selected.ToArray();
-            Random.Shared.Shuffle(sample);
-            return sample;
-        }
-        var result = candidates.ToArray();
-        Random.Shared.Shuffle(result);
-        return result.Length <= limit ? result : result[..limit];
+        if (candidates is null || candidates.Count == 0) return [];
+        // Exponential sampling without replacement. Square-root weights soften large vote differences.
+        return candidates.Select(pair => (pair.Key, Rank: -Math.Log(1 - Random.Shared.NextDouble())
+                / Math.Sqrt(1.0 + Math.Min(pair.Value, VoteCaps.GetValueOrDefault(pair.Key, int.MaxValue)))))
+            .OrderBy(item => item.Rank).Take(limit).Select(item => item.Key).ToArray();
     }
 }

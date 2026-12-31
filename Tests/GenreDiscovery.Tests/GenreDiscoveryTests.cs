@@ -53,4 +53,13 @@ public sealed class GenreDiscoveryTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             repository.GetRandomArtistIdsAsync(["jazz"], GenreMatch.Any, 1, new CancellationToken(true)));
     }
+
+    [Fact]
+    public void FavorsArtistsWithMoreGenreVotes()
+    {
+        var repository = new JsonGenreDiscoveryRepository(Fixture("weighted"));
+        var popular = Enumerable.Range(0, 200).Count(_ =>
+            repository.GetRandomArtistIds(["rock"], GenreMatch.Any, 1)[0] == "popular");
+        Assert.True(popular > 175);
+    }
 }
